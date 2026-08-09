@@ -9,12 +9,12 @@ Private by default: writes under a user-chosen path. Callers decide redaction.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import sqlite3
-from collections import defaultdict
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -352,8 +352,10 @@ review:
         pending = bool(row["pending"] or payload.get("pending"))
         tx_status = "pending" if pending else "cleared"
         posted = str(row["date"] or payload.get("date") or today)[:10]
-        file_slug = _slug(tid)[:48]
+        # Stable unique filename (provider ids are not always filesystem-safe)
+        file_slug = hashlib.sha256(tid.encode("utf-8")).hexdigest()[:20]
         n_txn += 1
+
         item_id = (row["item_id"] or "").strip()
         acct_src = (row["account_id"] or "").strip()
         item_line = f"\n  item_id: {_yaml_str(item_id)}" if item_id else ""
