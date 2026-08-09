@@ -42,15 +42,22 @@ python3 -m opff.validate --strict examples/minimal
 opff-validate --strict examples/minimal
 ```
 
-## Export sketch (optional)
+## Export + tally-opff (optional operator)
 
-Import-class stores (local sync DBs) can project into OPFF. The sketch never ships live secrets:
+Import-class stores (local Dally) can project into OPFF. Protocol repo examples stay fictional.
 
 ```bash
+# demo pack
 python3 tools/dally_export_opff.py --demo --out /tmp/opff-demo --strict
+
+# live operator on mac-mini (private pack under ~/.reeves/opff/packs/live)
+python3 tools/tally_opff.py build --limit 500 --days 90
+python3 tools/tally_opff.py doctor
+python3 tools/tally_opff.py status
+python3 tools/tally_opff.py review --limit 20
 ```
 
-See [INTENTION.md](INTENTION.md) for import vs judgment rails. Exporters are not part of the pack contract.
+See [INTENTION.md](INTENTION.md). Exporters/operators are not part of the pack contract; packs remain portable.
 
 ## Minimal shape
 

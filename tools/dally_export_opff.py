@@ -18,8 +18,6 @@ Never prints access tokens. With --db, amounts are zeroed and merchant names has
 from __future__ import annotations
 
 import argparse
-import hashlib
-import sqlite3
 import sys
 from datetime import date, timedelta
 from pathlib import Path
@@ -30,12 +28,8 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from opff import OKF_VERSION, OPFF_VERSION  # noqa: E402
+from opff.dally_export import export_dally_to_opff  # noqa: E402
 from opff.validate import validate_path  # noqa: E402
-
-
-def _hash_id(prefix: str, raw: str) -> str:
-    h = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:12]
-    return f"{prefix}_{h}"
 
 
 def _write(path: Path, body: str) -> None:
@@ -189,133 +183,41 @@ verified:
     )
 
 
-def export_from_sqlite(db: Path, out: Path, *, limit: int = 50) -> int:
-    """Best-effort redacted projection. Schema may vary; fail closed with message."""
+def export_from_sqlite(db: Path, out: Path, *, limit: int = 50, redacted: bool = True) -> int:
+    """Project Dally schema into OPFF. Default redacted for non-private use."""
     if not db.is_file():
         print(f"error: db not found: {db}", file=sys.stderr)
         return 2
-    con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
-    con.row_factory = sqlite3.Row
     try:
-        tables = {
-            r[0]
-            for r in con.execute(
-                "SELECT name FROM sqlite_master WHERE type='table'"
-            ).fetchall()
-        }
-    except sqlite3.Error as e:
-        print(f"error: cannot read db: {e}", file=sys.stderr)
+        result = export_dally_to_opff(
+            db,
+            out,
+            pack_id="export",
+            limit=limit,
+            days=90,
+            redacted=redacted,
+        )
+    except Exception as e:
+        print(f"error: export failed: {e}", file=sys.stderr)
         return 2
-
-    # Prefer known-ish table names; otherwise demo only.
-    txn_table = None
-    for cand in ("transactions", "txn", "plaid_transactions", "dally_transactions"):
-        if cand in tables:
-            txn_table = cand
-            break
-    if txn_table is None:
-        print(
-            "warn: no recognized transaction table; writing --demo pack instead",
-            file=sys.stderr,
-        )
-        write_demo_pack(out)
-        return 0
-
-    cols = {r[1] for r in con.execute(f"PRAGMA table_info({txn_table})").fetchall()}
-    # Minimal column sniff
-    id_col = next((c for c in ("transaction_id", "txn_id", "id") if c in cols), None)
-    if not id_col:
-        print("warn: cannot map transaction id column; writing demo pack", file=sys.stderr)
-        write_demo_pack(out)
-        return 0
-
-    pack = "export-redacted"
-    stale = (date.today() + timedelta(days=7)).isoformat()
-    today = date.today().isoformat()
-    write_demo_pack(out)  # base shell
-    # Overwrite face title
-    _write(
-        out / "index.md",
-        f"""---
-okf_version: "{OKF_VERSION}"
-opff_version: "{OPFF_VERSION}"
-profile: opff
-type: household
-opff_id: opff:{pack}:household
-title: "Redacted SQLite projection (sketch)"
-status: reconciling
-plane: personal
-imports: []
-non_goals: ["live credentials", "real balances"]
-verified:
-  by: job:dally-export-sketch
-  at: {today}
-  method: "redacted projection from local sqlite (sketch)"
-  stale_after: {stale}
----
-
-# Redacted SQLite projection
-
-Amounts zeroed, merchants hashed. Sketch only — confirm schema mapping before relying on this.
-""",
+    print(
+        f"wrote accounts={result.accounts} txns={result.transactions} "
+        f"categories={result.categories} redacted={result.redacted} → {out}"
     )
-
-    select_cols = [id_col]
-    for c in ("posted_at", "date", "merchant_name", "name", "amount", "account_id", "item_id"):
-        if c in cols and c not in select_cols:
-            select_cols.append(c)
-    q = f"SELECT {', '.join(select_cols)} FROM {txn_table} LIMIT ?"
-    rows = con.execute(q, (limit,)).fetchall()
-    n = 0
-    for row in rows:
-        d = dict(row)
-        raw_tid = str(d.get(id_col) or "")
-        tid = _hash_id("txn", raw_tid)
-        merchant_raw = str(d.get("merchant_name") or d.get("name") or "unknown")
-        merchant = _hash_id("m", merchant_raw)
-        item = d.get("item_id")
-        item_line = f"\n  item_id: {_hash_id('item', str(item))}" if item else ""
-        posted = str(d.get("posted_at") or d.get("date") or today)[:10]
-        n += 1
-        _write(
-            out / "transactions" / f"{tid}.md",
-            f"""---
-okf_version: "{OKF_VERSION}"
-opff_version: "{OPFF_VERSION}"
-profile: opff
-type: finance-concept
-kind: transaction
-opff_id: opff:{pack}:txn:{tid}
-title: "Redacted {merchant}"
-posted_at: {posted}
-amount:
-  value: 0
-  currency: USD
-account: opff:export-demo:account:checking
-merchant: {merchant}
-status: cleared
-source:
-  provider: plaid
-  transaction_id: {tid}{item_line}
-review:
-  status: unreconciled
-verified:
-  by: job:dally-export-sketch
-  at: {today}
-  method: "redacted — amount forced to 0"
----
-""",
-        )
-    print(f"wrote {n} redacted transaction shell(s) under {out}")
     return 0
 
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--demo", action="store_true", help="write built-in fictional redacted pack")
-    ap.add_argument("--db", type=Path, help="optional local sqlite (always redacted)")
+    ap.add_argument("--db", type=Path, help="optional local Dally sqlite")
     ap.add_argument("--out", type=Path, required=True, help="output pack directory")
     ap.add_argument("--limit", type=int, default=50, help="max rows when using --db")
+    ap.add_argument(
+        "--private",
+        action="store_true",
+        help="with --db, include real amounts/merchants (local only)",
+    )
     ap.add_argument("--validate", action="store_true", help="run opff.validate after write")
     ap.add_argument("--strict", action="store_true", help="validate with --strict")
     args = ap.parse_args(argv)
@@ -324,7 +226,12 @@ def main(argv: list[str] | None = None) -> int:
     out.mkdir(parents=True, exist_ok=True)
 
     if args.db:
-        code = export_from_sqlite(args.db.resolve(), out, limit=args.limit)
+        code = export_from_sqlite(
+            args.db.resolve(),
+            out,
+            limit=args.limit,
+            redacted=not args.private,
+        )
         if code != 0:
             return code
     elif args.demo:

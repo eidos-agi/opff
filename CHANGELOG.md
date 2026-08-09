@@ -6,7 +6,8 @@
 - `source.item_id` optional on transactions (institution/item opaque id alongside immutable `transaction_id`).
 - `review.status` enum: `unreconciled` | `needs_human` | `reconciled`.
 - Operating packs: asset/liability accounts SHOULD carry `verified.stale_after`; past `stale_after` warns (errors in `--strict`).
-- Tools: `tools/dally_export_opff.py` sketch — redacted demo export that validates under `--strict`.
+- Tools: `tools/dally_export_opff.py` + `opff.dally_export` for real Dally `plaid_transactions` → OPFF.
+- Tools: `tools/tally_opff.py` — doctor/build/status/review on a local pack (mac-mini operator).
 - Measured failures from live personal rails: freshness, review queue, immutable import keys.
 
 ## 0.1.0 — 2026-08-08
