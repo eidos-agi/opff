@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "open-personal-finance-format"
+version = "0.1.0"
+description = "OPFF — Open Personal Finance Format: additive OKF v0.2 profile for personal ledger packs"
+requires-python = ">=3.11"
+license = {text = "MIT"}
+readme = "README.md"
+
+[project.scripts]
+opff-validate = "opff.validate:main"
+
+[project.urls]
+Homepage = "https://github.com/eidos-agi/opff"
+Repository = "https://github.com/eidos-agi/opff"
+Spec = "https://github.com/eidos-agi/opff/blob/main/SPEC.md"
+
+[tool.setuptools.packages.find]
+include = ["opff*"]
