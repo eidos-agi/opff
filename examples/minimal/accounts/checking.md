@@ -1,6 +1,6 @@
 ---
 okf_version: "0.2"
-opff_version: "0.1.0"
+opff_version: "0.1.1"
 profile: opff
 type: finance-concept
 kind: account
@@ -21,7 +21,7 @@ verified:
   by: job:plaid-importer
   at: 2026-08-08
   method: "fictional fixture balance"
-  stale_after: 2026-08-09
+  stale_after: 2027-08-08
 ---
 
 Everyday checking account used only in the public OPFF example pack.

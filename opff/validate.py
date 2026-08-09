@@ -1,4 +1,4 @@
-"""opff.validate — check documents and packs against OPFF v0.1.0.
+"""opff.validate — check documents and packs against OPFF v0.1.1.
 
 A format without a checker is a suggestion. Stdlib only (same approach as orf/odfw):
 small frontmatter subset parsed without PyYAML.
@@ -14,6 +14,7 @@ import argparse
 import re
 from collections import defaultdict
 from dataclasses import dataclass, field
+from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -30,12 +31,14 @@ KINDS = {
 }
 ACCOUNT_CLASSES = {"asset", "liability", "equity", "income", "expense"}
 TX_STATUS = {"pending", "cleared", "reconciled"}
+REVIEW_STATUS = {"unreconciled", "needs_human", "reconciled"}
 FACE_STATUS = {"bootstrap", "importing", "reconciling", "operating", "archived"}
 RULE_STATUS = {"proposed", "active", "deprecated"}
 STREAM_KINDS = {"subscription", "bill", "paycheck", "transfer", "other"}
 CAT_METHODS = {"plaid_default", "rule", "human", "agent_suggested"}
 TIERS = {"human", "job", "agent"}
 PLACEHOLDERS = {"tbd", "todo", "later", "unknown", "none", "n/a", "placeholder"}
+BALANCE_CLASSES = {"asset", "liability"}
 
 ID_RE = re.compile(r"^opff:[a-z0-9][a-z0-9._-]*(?::[a-z0-9][a-z0-9._-]*){1,8}$")
 EXTERNAL_RE = re.compile(
@@ -302,7 +305,33 @@ def check_verified(v: Any) -> list[Problem]:
         )
     if not (str(v.get("method") or "").strip()):
         p.append(Problem("warn", "method", "no method — OKF: verified without one is a feeling"))
+    sa = v.get("stale_after")
+    if sa is not None and str(sa).strip() and parse_iso_date(sa) is None:
+        p.append(
+            Problem(
+                "error",
+                "verified.stale_after",
+                f"stale_after={sa!r} — expected ISO date YYYY-MM-DD (optional time ignored)",
+            )
+        )
     return p
+
+
+def parse_iso_date(val: Any) -> date | None:
+    """Parse YYYY-MM-DD or datetime prefix; return date or None."""
+    s = str(val or "").strip()
+    if not s:
+        return None
+    # date only or datetime
+    head = s[:10]
+    try:
+        return date.fromisoformat(head)
+    except ValueError:
+        return None
+
+
+def utc_today() -> date:
+    return datetime.now(timezone.utc).date()
 
 
 def check_external_list(
@@ -566,6 +595,9 @@ def validate_concept(fm: dict[str, Any], *, strict: bool = False) -> list[Proble
             )
         if not str(fm.get("currency") or "").strip():
             p.append(Problem("error", "currency", "account needs currency"))
+        src = fm.get("source")
+        if isinstance(src, dict) and "item_id" in src and not str(src.get("item_id") or "").strip():
+            p.append(Problem("error", "source.item_id", "source.item_id if present must be non-empty"))
 
     elif kind == "transaction":
         if not str(fm.get("posted_at") or "").strip():
@@ -598,6 +630,45 @@ def validate_concept(fm: dict[str, Any], *, strict: bool = False) -> list[Proble
                         "source.transaction_id required (immutable import id)",
                     )
                 )
+            if "item_id" in src and not str(src.get("item_id") or "").strip():
+                p.append(
+                    Problem(
+                        "error",
+                        "source.item_id",
+                        "source.item_id if present must be non-empty",
+                    )
+                )
+        review = fm.get("review")
+        if review is not None:
+            if not isinstance(review, dict):
+                p.append(Problem("error", "review", "review must be a map"))
+            else:
+                rs = str(review.get("status") or "").strip()
+                if not rs:
+                    p.append(
+                        Problem(
+                            "error",
+                            "review.status",
+                            f"review.status required when review present — one of {sorted(REVIEW_STATUS)}",
+                        )
+                    )
+                elif rs not in REVIEW_STATUS:
+                    p.append(
+                        Problem(
+                            "error",
+                            "review.status",
+                            f"review.status={rs!r} not in {sorted(REVIEW_STATUS)}",
+                        )
+                    )
+                rby = str(review.get("by") or "")
+                if rby and tier_of(rby) not in TIERS:
+                    p.append(
+                        Problem(
+                            "error",
+                            "review.by",
+                            f"review.by={rby!r} — must start with human:, job: or agent:",
+                        )
+                    )
         catz = fm.get("categorization")
         if isinstance(catz, dict):
             method = str(catz.get("method") or "")
@@ -812,6 +883,45 @@ def validate_pack(root: Path, *, strict: bool = False) -> list[Report]:
                     ],
                 )
             )
+        # Freshness: asset/liability accounts need stale_after; past dates fail-closed under strict
+        today = utc_today()
+        accts_dir = root / "accounts"
+        if accts_dir.is_dir():
+            for f in sorted(accts_dir.glob("*.md")):
+                fm = parse_frontmatter(f.read_text(encoding="utf-8", errors="replace"))
+                if str(fm.get("kind") or "") != "account":
+                    continue
+                ac = str(fm.get("account_class") or "")
+                if ac not in BALANCE_CLASSES:
+                    continue
+                probs: list[Problem] = []
+                v = fm.get("verified") if isinstance(fm.get("verified"), dict) else {}
+                sa_raw = v.get("stale_after") if v else None
+                if not sa_raw or not str(sa_raw).strip():
+                    probs.append(
+                        Problem(
+                            "warn",
+                            "operating_stale_after_missing",
+                            f"operating pack: asset/liability account should set verified.stale_after",
+                        )
+                    )
+                else:
+                    sa = parse_iso_date(sa_raw)
+                    if sa is not None and sa < today:
+                        probs.append(
+                            Problem(
+                                "warn",
+                                "operating_stale",
+                                f"verified.stale_after={sa.isoformat()} is before today ({today.isoformat()}) — treat feed as stale",
+                            )
+                        )
+                if probs:
+                    for rep in reports:
+                        if rep.path.resolve() == f.resolve():
+                            rep.problems.extend(probs)
+                            break
+                    else:
+                        reports.append(Report(f, probs))
 
     if strict:
         for rep in reports:
@@ -920,6 +1030,15 @@ def selftest() -> int:
     assert "source.transaction_id" in errs(
         txn(source={"provider": "plaid"}),
     )
+    assert "source.item_id" in errs(
+        txn(source={"provider": "plaid", "transaction_id": "tx1", "item_id": ""}),
+    )
+    assert "review.status" in errs(
+        txn(review={"status": "pending"}),
+    )
+    assert "review.status" not in errs(
+        txn(review={"status": "needs_human", "by": "human:daniel"}),
+    )
     assert "postings_balance" in errs(
         txn(
             postings=[
@@ -978,7 +1097,7 @@ body
             return 1
 
     print(
-        "selftest OK — plane gate, immutable source id, posting balance, "
+        "selftest OK — plane, source id/item_id, review.status, postings, "
         "frontmatter parse, example pack"
     )
     return 0

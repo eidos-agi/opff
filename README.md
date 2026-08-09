@@ -42,6 +42,16 @@ python3 -m opff.validate --strict examples/minimal
 opff-validate --strict examples/minimal
 ```
 
+## Export sketch (optional)
+
+Import-class stores (local sync DBs) can project into OPFF. The sketch never ships live secrets:
+
+```bash
+python3 tools/dally_export_opff.py --demo --out /tmp/opff-demo --strict
+```
+
+See [INTENTION.md](INTENTION.md) for import vs judgment rails. Exporters are not part of the pack contract.
+
 ## Minimal shape
 
 ```text

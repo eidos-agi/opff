@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "open-personal-finance-format"
-version = "0.1.0"
+version = "0.1.1"
 description = "OPFF — Open Personal Finance Format: additive OKF v0.2 profile for personal ledger packs"
 requires-python = ">=3.11"
 license = {text = "MIT"}

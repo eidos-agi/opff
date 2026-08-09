@@ -20,6 +20,18 @@ It is **not** a bank, a Plaid client, Beancount, a tax product, capital diligenc
 
 Agents must not quietly promote a categorization, forecast, or research note into “money truth.”
 
+### Production reference split (not a dependency)
+
+Lived personal-finance systems often split **import** from **judgment**. Treat that as a measured pattern, not a vendor lock-in:
+
+| Rail (class) | Job | Belongs in OPFF as |
+|--------------|-----|--------------------|
+| **Import-class** (e.g. a local Plaid/sync daemon) | Fetch, store opaque provider ids, prove freshness, hand off rows | `account` / `transaction` **facts**, immutable `source.*`, optional pack digests |
+| **Judgment-class** (e.g. categorize/CFO loops) | Categories, review queues, ceilings, kill-proof | `categorization_rule`, `review`, EMF **policy** pins — never rewrite import ids |
+| **Product-class** (optional UI/agent plane) | What a product promises | **OPF**, not OPFF ledger truth |
+
+OPFF is the **portable pack contract** between those rails. It does **not** embed any sync engine, daemon, port, or launchd unit. Optional exporters may project an import-class store into OPFF; the pack remains authority once written.
+
 ## 3. Personal plane only
 
 - Packs are **local-first** and **personal**.  

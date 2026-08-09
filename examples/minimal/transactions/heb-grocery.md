@@ -1,6 +1,6 @@
 ---
 okf_version: "0.2"
-opff_version: "0.1.0"
+opff_version: "0.1.1"
 profile: opff
 type: finance-concept
 kind: transaction
@@ -17,6 +17,7 @@ category: opff:demo:category:food-groceries
 source:
   provider: plaid
   transaction_id: txn_demo_heb_001
+  item_id: item_demo_checking_001
   account_id: acc_demo_checking_001
   pending: false
 categorization:

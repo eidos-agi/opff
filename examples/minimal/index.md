@@ -1,6 +1,6 @@
 ---
 okf_version: "0.2"
-opff_version: "0.1.0"
+opff_version: "0.1.1"
 profile: opff
 type: household
 opff_id: opff:demo:household

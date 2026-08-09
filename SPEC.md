@@ -1,4 +1,4 @@
-# OPFF v0.1.0 — Open Personal Finance Format
+# OPFF v0.1.1 — Open Personal Finance Format
 
 **An additive profile of [OKF v0.2](https://github.com/eidos-agi/okflify).** Every OPFF document
 is a valid OKF document. Renderers that know only OKF display it correctly and ignore profile keys.
@@ -6,12 +6,12 @@ is a valid OKF document. Renderers that know only OKF display it correctly and i
 If a requirement conflicts with OKF v0.2, **OKF wins for base structure**. OPFF only adds
 required frontmatter, pack layout conventions, and finance gates.
 
-Read **[INTENTION.md](INTENTION.md)** first.
+Read **[INTENTION.md](INTENTION.md)** first — including the **import-class vs judgment-class** split.
 
 ```yaml
 ---
 okf_version: "0.2"
-opff_version: "0.1.0"
+opff_version: "0.1.1"
 profile: opff
 type: household
 opff_id: opff:demo:household
@@ -43,6 +43,9 @@ verified:
 | Forecasts and research quietly rewrite the ledger | EMF / ORF stay external; OPFF holds ledger facts only |
 | Secret tokens in markdown | Credential-plane locators only; secret-ish strings fail validation |
 | Unbalanced “double entry” prose | Optional `postings` must sum to zero per currency |
+| Import rail and judgment rail silently merged | Keep **source.*** immutable; put queue state in **`review`**, not rewrite |
+| Accounts “look fine” while feed is stale | Operating packs: asset/liability **`verified.stale_after`** freshness |
+| Institution item vs transaction id collapsed | Optional **`source.item_id`** next to immutable **`transaction_id`** |
 
 ---
 
@@ -136,14 +139,14 @@ Producers MAY keep packs under a private path (e.g. reevux-managed personal stor
 
 ---
 
-## 5. Concept kinds (v0.1)
+## 5. Concept kinds (v0.1.1)
 
 All concept documents use:
 
 | Field | Required | Meaning |
 |-------|----------|---------|
 | `okf_version` | MUST | `"0.2"` |
-| `opff_version` | MUST | `"0.1.0"` |
+| `opff_version` | MUST | `"0.1.1"` (this profile line; older X.Y.Z warns) |
 | `profile` | MUST | `opff` |
 | `type` | MUST | `finance-concept` |
 | `kind` | MUST | one of the kinds below |
@@ -158,8 +161,14 @@ All concept documents use:
 | `currency` | MUST | ISO 4217 (e.g. `USD`) |
 | `institution` | SHOULD | Display name (fictional in public packs) |
 | `mask` | MAY | Last-4 only |
-| `source` | SHOULD | `{provider, account_id, …}` |
-| `balance` | MAY | `{value, currency, as_of}` — freshness via `verified.stale_after` |
+| `source` | SHOULD | `{provider, account_id, item_id?, …}` |
+| `balance` | MAY | `{value, currency, as_of}` |
+| `verified.stale_after` | SHOULD for asset/liability when pack is `operating` | ISO date — after this, treat balance/import as stale |
+
+When the household face is `operating`:
+
+- asset/liability accounts **SHOULD** set `verified.stale_after` (warning if missing).  
+- If `verified.stale_after` is a date **strictly before today** (UTC date), the validator **warns** (errors under `--strict`).
 
 ### 5.2 `transaction`
 
@@ -168,16 +177,34 @@ All concept documents use:
 | `posted_at` | MUST | ISO date or datetime |
 | `amount` | MUST | `{value, currency}` — signed; expenses negative by convention |
 | `account` | MUST | `opff_id` of an `account` in this pack |
-| `status` | MUST | `pending` \| `cleared` \| `reconciled` |
-| `source` | MUST | `{provider, transaction_id, …}` — **transaction_id immutable** |
+| `status` | MUST | Import clearance: `pending` \| `cleared` \| `reconciled` |
+| `source` | MUST | Map — see below |
 | `merchant` | SHOULD | Normalized merchant string |
 | `category` | MAY | `opff_id` of accepted category |
 | `categorization` | MAY | `{method, rule, confidence, reviewed}` |
 | `postings` | SHOULD | Balanced legs (see §6) |
-| `review` | MAY | `{status, reviewed_at, by}` |
+| `review` | MAY | Judgment queue — see below |
+
+**`source` (import-class facts — immutable keys):**
+
+| Field | Required | Meaning |
+|-------|----------|---------|
+| `provider` | MUST | e.g. `plaid`, `csv`, `manual` |
+| `transaction_id` | MUST | Opaque provider transaction id — **never rewrite** |
+| `item_id` | MAY | Opaque institution/item id (when the import rail has one) |
+| `account_id` | MAY | Opaque provider account id |
+
+**`review` (judgment-class — does not change `source`):**
+
+| Field | Required if `review` present | Meaning |
+|-------|------------------------------|---------|
+| `status` | MUST | `unreconciled` \| `needs_human` \| `reconciled` |
+| `reviewed_at` | MAY | ISO datetime |
+| `by` | MAY | `human:` / `job:` / `agent:` actor |
 
 `categorization.method`: `plaid_default` \| `rule` \| `human` \| `agent_suggested`.
 
+Do **not** use `review` to overwrite amount, `posted_at`, or `source.transaction_id`.
 ### 5.3 `category`
 
 | Field | Required | Meaning |
@@ -230,9 +257,9 @@ postings:
 
 ## 7. Immutability and supersession
 
-- `source.transaction_id` (or provider-equivalent) identifies an imported fact.  
-- Do not rewrite history in place for amount/date/source id.  
-- Corrections: new document with `supersedes: <old opff_id>` **or** explicit review fields that do not change the source id.  
+- `source.transaction_id` identifies an imported fact; optional `source.item_id` scopes the institution connection.  
+- Do not rewrite history in place for amount/date/source ids.  
+- Corrections: new document with `supersedes: <old opff_id>` **or** explicit `review` / categorization that do **not** change source ids.  
 - Rules use the same supersession pattern.
 
 ---
@@ -285,8 +312,20 @@ python3 -m opff.validate --strict path/to/pack
 
 ---
 
-## 12. Versioning
+## 12. Optional import-class export
+
+Exporters that project an external import store into OPFF (for example a local sync database) MUST:
+
+1. Redact balances/tokens by default when writing non-private destinations.  
+2. Preserve opaque `transaction_id` / `item_id` shapes without inventing new semantics.  
+3. Produce packs that pass `python3 -m opff.validate --strict`.  
+
+A sketch lives at [`tools/dally_export_opff.py`](tools/dally_export_opff.py) (demo/redacted only in this protocol repo). **The exporter is not part of the pack contract** — packs remain valid without it.
+
+---
+
+## 13. Versioning
 
 - `okf_version` stays on the OKF line (`0.2`).  
 - `opff_version` is X.Y.Z; minor bumps add optional fields; major bumps may change gates.  
-- This document describes **0.1.0**.
+- This document describes **0.1.1**.
