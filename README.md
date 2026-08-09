@@ -1,29 +1,30 @@
-# Open Personal Finance Format
+# OPFF — Open Personal Finance Format
 
+[![CI](https://github.com/eidos-agi/opff/actions/workflows/validate.yml/badge.svg)](https://github.com/eidos-agi/opff/actions/workflows/validate.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-**OPFF** is an additive profile of [OKF v0.2](https://github.com/eidos-agi/okflify) for **personal / household finance packs**.
+**A protocol / standard — not a ledger warehouse.** This repo is the **spec + validator + anonymized examples**. Real household packs live private (e.g. next to personal finance tools); this repository does not own your money data.
+
+**OPFF v0.1.1** is an additive profile of [OKF v0.2](https://github.com/eidos-agi/okflify). Every OPFF document is a valid OKF document. Renderers that know only OKF display it correctly and ignore profile keys.
 
 ```text
-OKF  — knowledge and trust
-EMF  — human intent and durable memory
-ORF  — research / investigation packs
-OPF  — product graph
-ODFW — spreadsheet → bronze proof packages
-OPFF — personal finance packs (this repo)
+OKF  — knowledge and trust                 https://github.com/eidos-agi/okflify
+EMF  — human intent and durable memory     https://github.com/eidos-agi/emf
+ORF  — research / investigation packs      https://github.com/eidos-agi/orf
+OPF  — product graph                       https://github.com/eidos-agi/opf
+ODFW — spreadsheet → bronze proof          https://github.com/eidos-agi/odfw
+OPFF — personal finance packs              (this repo)
 ```
+
+**Read [SPEC.md](SPEC.md).** **[INTENTION.md](INTENTION.md)** is load-bearing.
 
 OPFF keeps ledger facts (accounts, transactions, rules, reconciliation) separate from:
 
-- **EMF** policies (“do not auto-transfer”, review thresholds)  
-- **ORF** research (tax, insurance, loans)  
+- **EMF** policies (“do not auto-transfer”, review thresholds)
+- **ORF** research (tax, insurance, loans)
 - **OPF** product promises (if you ship a finance *product*)
 
-This repo is **spec + validator + anonymized examples only**. Real ledgers stay private (local / reevux plane). Personal finance **never** belongs in AIC or Greenmark packs.
-
-## Intention
-
-**[INTENTION.md](INTENTION.md)** is load-bearing. Read it before writing a pack.
+Personal finance **never** belongs in AIC or Greenmark work packs (`plane: personal` only).
 
 ## Install
 
@@ -38,26 +39,21 @@ python3 -m pip install -e .
 ```bash
 python3 -m opff.validate --selftest
 python3 -m opff.validate --strict examples/minimal
-# or
 opff-validate --strict examples/minimal
 ```
 
-## Export + tally-opff (optional operator)
+## What it checks
 
-Import-class stores (local Dally) can project into OPFF. Protocol repo examples stay fictional.
-
-```bash
-# demo pack
-python3 tools/dally_export_opff.py --demo --out /tmp/opff-demo --strict
-
-# live operator on mac-mini (private pack under ~/.reeves/opff/packs/live)
-python3 tools/tally_opff.py build --limit 500 --days 90
-python3 tools/tally_opff.py doctor
-python3 tools/tally_opff.py status
-python3 tools/tally_opff.py review --limit 20
-```
-
-See [INTENTION.md](INTENTION.md). Exporters/operators are not part of the pack contract; packs remain portable.
+| Rule | Level |
+|------|--------|
+| `okf_version: "0.2"` + `profile: opff` | error |
+| `plane: personal` only | error |
+| Immutable `source.transaction_id` | error |
+| Optional `source.item_id` non-empty if present | error |
+| `review.status` ∈ unreconciled / needs_human / reconciled | error |
+| Balanced `postings` when present | error |
+| Operating asset/liability `verified.stale_after` | warn (error under `--strict` if past) |
+| Secret-ish strings in docs | error |
 
 ## Minimal shape
 
@@ -72,8 +68,35 @@ path/to/household-pack/
   recurring/*.md        # optional
 ```
 
-See [SPEC.md](SPEC.md) and [examples/minimal](examples/minimal).
+See [examples/minimal](examples/minimal).
+
+## Optional operator tools
+
+Import-class stores can project into OPFF. Protocol examples stay fictional.
+
+```bash
+python3 tools/dally_export_opff.py --demo --out /tmp/opff-demo --strict
+python3 tools/tally_opff.py doctor   # when installed against a local pack
+```
+
+Exporters are **not** part of the pack contract.
+
+## Family map
+
+| Format | Repo | Role |
+|--------|------|------|
+| OKF / okflify | [okflify](https://github.com/eidos-agi/okflify) | Base + HTML renderer |
+| EMF | [emf](https://github.com/eidos-agi/emf) | Intent / durable memory |
+| ORF | [orf](https://github.com/eidos-agi/orf) | Research packs |
+| OPF | [opf](https://github.com/eidos-agi/opf) | Product graph |
+| ODFW | [odfw](https://github.com/eidos-agi/odfw) | Spreadsheet → bronze proof |
+| **OPFF** | **[opff](https://github.com/eidos-agi/opff)** | **Personal finance packs** |
+| Map | [eidos-memory-labs](https://github.com/eidos-agi/eidos-memory-labs) | Studies / links the family |
 
 ## Privacy
 
-Public examples use **fictional** institutions and opaque ids. Never commit live balances, full account numbers, or access tokens to this repository.
+Public examples use **fictional** institutions and ids. Never commit live balances, PANs, or access tokens here.
+
+## License
+
+MIT — Eidos AGI

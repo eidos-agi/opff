@@ -1,0 +1,20 @@
+name: validate
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Selftest
+        run: python3 -m opff.validate --selftest
+      - name: Strict example pack
+        run: python3 -m opff.validate --strict examples/minimal
+      - name: Demo export + validate
+        run: python3 tools/dally_export_opff.py --demo --out /tmp/opff-demo --strict
