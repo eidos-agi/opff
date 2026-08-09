@@ -18,6 +18,11 @@ OPFF — personal finance packs              (this repo)
 
 **Read [SPEC.md](SPEC.md).** **[INTENTION.md](INTENTION.md)** is load-bearing.
 
+**[Proposed executable packs](PROPOSAL-executable-packs.md)** explores a future
+where a pack can carry its own declared agent boot and validation surface. It
+is not part of OPFF v0.1.1. **[Rebuttal](REBUTTAL-executable-packs.md)** challenges
+that proposal; intended for critical review, not blessing.
+
 OPFF keeps ledger facts (accounts, transactions, rules, reconciliation) separate from:
 
 - **EMF** policies (“do not auto-transfer”, review thresholds)
