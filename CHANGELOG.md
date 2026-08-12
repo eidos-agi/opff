@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.2.0 (draft) — 2026-08-10
+
+- Separate `legal_entity` actors from `vendor` commercial relationships.
+- Add `vendor_account` and `product` identities so descriptor or payment-account changes cannot masquerade as separate subscriptions.
+- Add `agreement` commitments connecting payer entities to vendors.
+- Add immutable `invoice` billing periods/line items and `entitlement` records for what an agreement provides.
+- Require provenance-bearing `attribution` when transactions link to vendor accounts, products, agreements, or invoices.
+- Validate invoice arithmetic and causal consistency across vendor, account, product, agreement, invoice, payment, and entitlement references.
+- Add append-only `decision` and `outcome` records for interventions and measured effects.
+- Add transferable `todo` records for unfinished human-management work.
+- Add durable `interview` sessions and append-only `interview_turn` questions and answers.
+- Add hashed `external_record` snapshots for consolidating finance context out of workflow systems.
+- Add optional typed references from accounts, transactions, and recurring streams.
+- Validate cross-reference existence and expected concept kind.
+- Preserve strict compatibility with OPFF v0.1.1 packs.
+- Fix frontmatter parsing for colon-bearing OPFF ids in YAML lists.
+
 ## 0.1.1 — 2026-08-08
 
 - INTENTION: import-class vs judgment-class production split (portable contract; no vendor lock-in).

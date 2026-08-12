@@ -1,6 +1,6 @@
 ---
 okf_version: "0.2"
-opff_version: "0.1.1"
+opff_version: "0.2.0"
 profile: opff
 type: finance-concept
 kind: account
@@ -8,6 +8,7 @@ opff_id: opff:demo:account:checking
 title: "Fictional Everyday Checking"
 account_class: asset
 currency: USD
+owner: opff:demo:legal-entity:family-services
 institution: "Example National Bank"
 mask: "4321"
 source:

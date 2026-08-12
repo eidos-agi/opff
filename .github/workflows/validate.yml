@@ -14,6 +14,8 @@ jobs:
           python-version: "3.12"
       - name: Selftest
         run: python3 -m opff.validate --selftest
+      - name: Engine tests
+        run: python3 -m unittest discover -v
       - name: Strict example pack
         run: python3 -m opff.validate --strict examples/minimal
       - name: Demo export + validate

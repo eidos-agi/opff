@@ -11,6 +11,7 @@ small frontmatter subset parsed without PyYAML.
 from __future__ import annotations
 
 import argparse
+import json
 import re
 from collections import defaultdict
 from dataclasses import dataclass, field
@@ -18,7 +19,12 @@ from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from . import OKF_VERSION, OPFF_VERSION
+try:
+    from _hashlib import openssl_sha256 as sha256
+except ImportError:  # pragma: no cover - non-CPython fallback
+    from hashlib import sha256
+
+from . import OKF_VERSION, OPFF_VERSION, SUPPORTED_OPFF_VERSIONS
 
 FACE_TYPE = "household"
 CONCEPT_TYPE = "finance-concept"
@@ -28,6 +34,19 @@ KINDS = {
     "category",
     "categorization_rule",
     "recurring",
+    "legal_entity",
+    "vendor",
+    "vendor_account",
+    "product",
+    "agreement",
+    "invoice",
+    "entitlement",
+    "decision",
+    "outcome",
+    "todo",
+    "interview",
+    "interview_turn",
+    "external_record",
 }
 ACCOUNT_CLASSES = {"asset", "liability", "equity", "income", "expense"}
 TX_STATUS = {"pending", "cleared", "reconciled"}
@@ -35,6 +54,55 @@ REVIEW_STATUS = {"unreconciled", "needs_human", "reconciled"}
 FACE_STATUS = {"bootstrap", "importing", "reconciling", "operating", "archived"}
 RULE_STATUS = {"proposed", "active", "deprecated"}
 STREAM_KINDS = {"subscription", "bill", "paycheck", "transfer", "other"}
+LEGAL_FORMS = {
+    "natural_person",
+    "llc",
+    "corporation",
+    "partnership",
+    "trust",
+    "nonprofit",
+    "other",
+}
+LEGAL_ENTITY_STATUS = {"proposed", "active", "inactive", "dissolved"}
+VENDOR_STATUS = {"observed", "active", "inactive", "merged"}
+VENDOR_ACCOUNT_STATUS = {"observed", "active", "closed"}
+PRODUCT_STATUS = {"observed", "active", "inactive", "discontinued"}
+BILLING_MODELS = {"recurring", "usage", "one_time", "hybrid", "other"}
+AGREEMENT_KINDS = {
+    "subscription",
+    "membership",
+    "lease",
+    "service",
+    "insurance",
+    "loan",
+    "employment",
+    "other",
+}
+AGREEMENT_STATUS = {"observed", "active", "paused", "ended", "disputed"}
+INVOICE_STATUS = {"observed", "issued", "paid", "void", "refunded", "disputed"}
+ENTITLEMENT_STATUS = {"observed", "active", "suspended", "ended"}
+ATTRIBUTION_STATUS = {"suggested", "confirmed", "disputed"}
+ATTRIBUTION_METHODS = {"import", "invoice_match", "rule", "human", "agent_suggested"}
+DECISION_ACTIONS = {
+    "review",
+    "cancel",
+    "renegotiate",
+    "consolidate",
+    "switch",
+    "dispute",
+    "other",
+}
+DECISION_STATUS = {"proposed", "approved", "rejected", "executed", "superseded"}
+OUTCOME_STATUS = {"pending", "observed", "confirmed", "failed"}
+TODO_STATUS = {"open", "blocked", "done", "cancelled", "superseded"}
+TODO_PRIORITY = {"high", "medium", "low"}
+INTERVIEW_STATUS = {"open", "paused", "completed", "abandoned"}
+CONSENT_STATUS = {"pending", "granted", "withdrawn"}
+REUSE_POLICY = {"durable", "durable_restricted"}
+INTERVIEW_TURN_KINDS = {"question", "answer"}
+SENSITIVITY = {"personal", "restricted", "credential_pointer_only"}
+EXTERNAL_SYSTEM_RE = re.compile(r"^[a-z0-9][a-z0-9._-]*$")
+SHA256_RE = re.compile(r"^[a-f0-9]{64}$")
 CAT_METHODS = {"plaid_default", "rule", "human", "agent_suggested"}
 TIERS = {"human", "job", "agent"}
 PLACEHOLDERS = {"tbd", "todo", "later", "unknown", "none", "n/a", "placeholder"}
@@ -84,6 +152,12 @@ def parse_frontmatter(text: str) -> dict[str, Any]:
     return _parse_yaml_block(text[3:end])
 
 
+def markdown_body(text: str) -> str:
+    """Return bytes-to-hash content after the closing frontmatter delimiter."""
+    end = text.find("\n---", 3)
+    return "" if end == -1 else text[end + 4 :].lstrip("\r\n")
+
+
 def _parse_yaml_block(block: str) -> dict[str, Any]:
     out: dict[str, Any] = {}
     stack: list[tuple[int, dict[str, Any] | list[Any]]] = [(-1, out)]
@@ -105,7 +179,7 @@ def _parse_yaml_block(block: str) -> dict[str, Any]:
             if isinstance(container, list):
                 if item_text.startswith("{") and item_text.endswith("}"):
                     container.append(_parse_flow_map(item_text))
-                elif item_text and ":" in item_text:
+                elif item_text and re.match(r"^[^:]+:(?:\s|$)", item_text):
                     # map list item; keep open for indented sibling keys
                     key, _, val = item_text.partition(":")
                     key, val = key.strip(), val.strip()
@@ -222,7 +296,14 @@ def _parse_flow_map(text: str) -> dict[str, Any]:
 
 
 def _scalar(val: str) -> Any:
-    val = val.strip().strip("'\"")
+    val = val.strip()
+    if len(val) >= 2 and val[0] == val[-1] == '"':
+        try:
+            return json.loads(val)
+        except json.JSONDecodeError:
+            return val[1:-1]
+    if len(val) >= 2 and val[0] == val[-1] == "'":
+        return val[1:-1].replace("''", "'")
     if val.lower() in ("null", "~", "none"):
         return None
     if val.lower() in ("true", "false"):
@@ -260,6 +341,25 @@ def _num(val: Any) -> float | None:
     return None
 
 
+def check_money(
+    value: Any, field_name: str, *, currency: str | None = None, nonnegative: bool = False
+) -> list[Problem]:
+    if not isinstance(value, dict):
+        return [Problem("error", field_name, f"{field_name} needs {{value, currency}}")]
+    amount = _num(value.get("value"))
+    actual_currency = str(value.get("currency") or "")
+    if amount is None or not actual_currency:
+        return [Problem("error", field_name, f"{field_name} needs {{value, currency}}")]
+    problems: list[Problem] = []
+    if currency and actual_currency != currency:
+        problems.append(
+            Problem("error", f"{field_name}.currency", f"{field_name} currency must be {currency}")
+        )
+    if nonnegative and amount < 0:
+        problems.append(Problem("error", field_name, f"{field_name} must be non-negative"))
+    return problems
+
+
 def check_secrets(text: str) -> list[Problem]:
     if SECRETISH.search(text):
         return [
@@ -286,6 +386,24 @@ def check_id(opff_id: Any, *, field: str = "opff_id") -> list[Problem]:
             )
         )
     return p
+
+
+def check_opff_version(value: Any, *, context: str) -> list[Problem]:
+    if value is None:
+        return [Problem("error", "opff_version", f"{context} must set opff_version")]
+    version = str(value)
+    if not re.fullmatch(r"\d+\.\d+\.\d+", version):
+        return [Problem("error", "opff_version_shape", "opff_version must be X.Y.Z")]
+    if version not in SUPPORTED_OPFF_VERSIONS:
+        return [
+            Problem(
+                "warn",
+                "opff_version",
+                f"document declares {version}; this validator supports "
+                f"{sorted(SUPPORTED_OPFF_VERSIONS)}",
+            )
+        ]
+    return []
 
 
 def check_verified(v: Any) -> list[Problem]:
@@ -438,26 +556,7 @@ def validate_face(fm: dict[str, Any], *, strict: bool = False) -> list[Problem]:
             )
         )
 
-    if "opff_version" not in fm:
-        p.append(Problem("error", "opff_version", "pack face must set opff_version"))
-    else:
-        ver = str(fm.get("opff_version"))
-        if not re.fullmatch(r"\d+\.\d+\.\d+", ver):
-            p.append(
-                Problem(
-                    "error",
-                    "opff_version_shape",
-                    f"opff_version={ver!r} — expected X.Y.Z",
-                )
-            )
-        elif ver != OPFF_VERSION:
-            p.append(
-                Problem(
-                    "warn",
-                    "opff_version",
-                    f"document declares {ver}; this validator implements {OPFF_VERSION}",
-                )
-            )
+    p.extend(check_opff_version(fm.get("opff_version"), context="pack face"))
 
     if str(fm.get("profile") or "") != "opff":
         p.append(Problem("error", "profile", "pack face profile must be opff"))
@@ -539,7 +638,9 @@ def validate_face(fm: dict[str, Any], *, strict: bool = False) -> list[Problem]:
     return p
 
 
-def validate_concept(fm: dict[str, Any], *, strict: bool = False) -> list[Problem]:
+def validate_concept(
+    fm: dict[str, Any], *, strict: bool = False, text: str | None = None
+) -> list[Problem]:
     p: list[Problem] = []
     if not fm:
         return [Problem("error", "frontmatter", "concept needs YAML frontmatter")]
@@ -552,20 +653,7 @@ def validate_concept(fm: dict[str, Any], *, strict: bool = False) -> list[Proble
                 f"okf_version={fm.get('okf_version')!r} — need {OKF_VERSION}",
             )
         )
-    if "opff_version" not in fm:
-        p.append(Problem("error", "opff_version", "concept must set opff_version"))
-    else:
-        ver = str(fm.get("opff_version"))
-        if not re.fullmatch(r"\d+\.\d+\.\d+", ver):
-            p.append(Problem("error", "opff_version_shape", "opff_version must be X.Y.Z"))
-        elif ver != OPFF_VERSION:
-            p.append(
-                Problem(
-                    "warn",
-                    "opff_version",
-                    f"document declares {ver}; this validator implements {OPFF_VERSION}",
-                )
-            )
+    p.extend(check_opff_version(fm.get("opff_version"), context="concept"))
 
     if str(fm.get("profile") or "") != "opff":
         p.append(Problem("error", "profile", "profile must be opff"))
@@ -580,6 +668,25 @@ def validate_concept(fm: dict[str, Any], *, strict: bool = False) -> list[Proble
     if kind not in KINDS:
         p.append(Problem("error", "kind", f"kind={kind!r} not in {sorted(KINDS)}"))
         return p
+
+    if kind in {
+        "legal_entity",
+        "vendor",
+        "vendor_account",
+        "product",
+        "agreement",
+        "invoice",
+        "entitlement",
+        "decision",
+        "outcome",
+        "todo",
+        "interview",
+        "interview_turn",
+        "external_record",
+    } and str(
+        fm.get("opff_version")
+    ) != "0.2.0":
+        p.append(Problem("error", "kind_version", f"kind={kind!r} requires OPFF 0.2.0"))
 
     p.extend(check_verified(fm.get("verified")))
 
@@ -638,6 +745,62 @@ def validate_concept(fm: dict[str, Any], *, strict: bool = False) -> list[Proble
                         "source.item_id if present must be non-empty",
                     )
                 )
+        attribution = fm.get("attribution")
+        causal_refs = ("vendor_account", "product", "agreement", "invoice")
+        if any(str(fm.get(field_name) or "").strip() for field_name in causal_refs) and not isinstance(
+            attribution, dict
+        ):
+            p.append(
+                Problem(
+                    "error",
+                    "attribution",
+                    "transaction causal links require attribution evidence",
+                )
+            )
+        if attribution is not None:
+            if not isinstance(attribution, dict):
+                p.append(Problem("error", "attribution", "attribution must be a map"))
+            else:
+                ast = str(attribution.get("status") or "")
+                if ast not in ATTRIBUTION_STATUS:
+                    p.append(
+                        Problem(
+                            "error",
+                            "attribution.status",
+                            f"attribution.status={ast!r} not in {sorted(ATTRIBUTION_STATUS)}",
+                        )
+                    )
+                method = str(attribution.get("method") or "")
+                if method not in ATTRIBUTION_METHODS:
+                    p.append(
+                        Problem(
+                            "error",
+                            "attribution.method",
+                            f"attribution.method={method!r} not in {sorted(ATTRIBUTION_METHODS)}",
+                        )
+                    )
+                actor = str(attribution.get("by") or "")
+                if not actor or tier_of(actor) not in TIERS:
+                    p.append(
+                        Problem(
+                            "error",
+                            "attribution.by",
+                            "attribution.by must start with human:, job: or agent:",
+                        )
+                    )
+                if parse_iso_date(attribution.get("at")) is None:
+                    p.append(Problem("error", "attribution.at", "attribution.at must be ISO"))
+                evidence = attribution.get("evidence")
+                if not isinstance(evidence, list) or not evidence or not all(
+                    isinstance(item, str) and item.strip() for item in evidence
+                ):
+                    p.append(
+                        Problem(
+                            "error",
+                            "attribution.evidence",
+                            "attribution.evidence must be a non-empty list of OPFF ids",
+                        )
+                    )
         review = fm.get("review")
         if review is not None:
             if not isinstance(review, dict):
@@ -737,6 +900,413 @@ def validate_concept(fm: dict[str, Any], *, strict: bool = False) -> list[Proble
         if not str(fm.get("interval") or "").strip():
             p.append(Problem("error", "interval", "recurring needs interval"))
 
+    elif kind == "legal_entity":
+        if not str(fm.get("legal_name") or "").strip():
+            p.append(Problem("error", "legal_name", "legal_entity needs legal_name"))
+        legal_form = str(fm.get("legal_form") or "")
+        if legal_form not in LEGAL_FORMS:
+            p.append(
+                Problem("error", "legal_form", f"legal_form={legal_form!r} not in {sorted(LEGAL_FORMS)}")
+            )
+        status = str(fm.get("status") or "")
+        if status not in LEGAL_ENTITY_STATUS:
+            p.append(
+                Problem(
+                    "error", "status", f"status={status!r} not in {sorted(LEGAL_ENTITY_STATUS)}"
+                )
+            )
+
+    elif kind == "vendor":
+        if not str(fm.get("canonical_name") or "").strip():
+            p.append(Problem("error", "canonical_name", "vendor needs canonical_name"))
+        status = str(fm.get("status") or "")
+        if status not in VENDOR_STATUS:
+            p.append(Problem("error", "status", f"status={status!r} not in {sorted(VENDOR_STATUS)}"))
+        aliases = fm.get("aliases")
+        if aliases is not None and (
+            not isinstance(aliases, list) or not all(isinstance(alias, str) for alias in aliases)
+        ):
+            p.append(Problem("error", "aliases", "vendor aliases must be a list of strings"))
+
+    elif kind == "vendor_account":
+        for field_name in ("vendor", "owner", "account_locator"):
+            if not str(fm.get(field_name) or "").strip():
+                p.append(Problem("error", field_name, f"vendor_account needs {field_name}"))
+        status = str(fm.get("status") or "")
+        if status not in VENDOR_ACCOUNT_STATUS:
+            p.append(
+                Problem(
+                    "error",
+                    "status",
+                    f"status={status!r} not in {sorted(VENDOR_ACCOUNT_STATUS)}",
+                )
+            )
+        credential_locator = fm.get("credential_locator")
+        if credential_locator is not None and not str(credential_locator).strip():
+            p.append(
+                Problem(
+                    "error",
+                    "credential_locator",
+                    "credential_locator if present must be a non-empty credential-plane pointer",
+                )
+            )
+
+    elif kind == "product":
+        for field_name in ("vendor", "name"):
+            if not str(fm.get(field_name) or "").strip():
+                p.append(Problem("error", field_name, f"product needs {field_name}"))
+        status = str(fm.get("status") or "")
+        if status not in PRODUCT_STATUS:
+            p.append(
+                Problem("error", "status", f"status={status!r} not in {sorted(PRODUCT_STATUS)}")
+            )
+        billing_model = str(fm.get("billing_model") or "")
+        if billing_model not in BILLING_MODELS:
+            p.append(
+                Problem(
+                    "error",
+                    "billing_model",
+                    f"billing_model={billing_model!r} not in {sorted(BILLING_MODELS)}",
+                )
+            )
+
+    elif kind == "agreement":
+        agreement_kind = str(fm.get("agreement_kind") or "")
+        if agreement_kind not in AGREEMENT_KINDS:
+            p.append(
+                Problem(
+                    "error",
+                    "agreement_kind",
+                    f"agreement_kind={agreement_kind!r} not in {sorted(AGREEMENT_KINDS)}",
+                )
+            )
+        status = str(fm.get("status") or "")
+        if status not in AGREEMENT_STATUS:
+            p.append(
+                Problem("error", "status", f"status={status!r} not in {sorted(AGREEMENT_STATUS)}")
+            )
+        for field_name in ("payer", "vendor"):
+            if not str(fm.get(field_name) or "").strip():
+                p.append(Problem("error", field_name, f"agreement needs {field_name}"))
+        amount = fm.get("expected_amount")
+        if amount is not None and (
+            not isinstance(amount, dict) or _num(amount.get("value")) is None or not amount.get("currency")
+        ):
+            p.append(
+                Problem("error", "expected_amount", "expected_amount needs {value, currency}")
+            )
+        products = fm.get("products")
+        if products is not None and (
+            not isinstance(products, list)
+            or not products
+            or not all(isinstance(product, str) and product.strip() for product in products)
+        ):
+            p.append(Problem("error", "products", "agreement products must be a non-empty list"))
+
+    elif kind == "invoice":
+        status = str(fm.get("status") or "")
+        if status not in INVOICE_STATUS:
+            p.append(
+                Problem("error", "status", f"status={status!r} not in {sorted(INVOICE_STATUS)}")
+            )
+        for field_name in ("vendor", "vendor_account", "payer"):
+            if not str(fm.get(field_name) or "").strip():
+                p.append(Problem("error", field_name, f"invoice needs {field_name}"))
+        if parse_iso_date(fm.get("issued_at")) is None:
+            p.append(Problem("error", "issued_at", "invoice needs ISO issued_at"))
+        period = fm.get("billing_period")
+        if period is not None:
+            if not isinstance(period, dict):
+                p.append(Problem("error", "billing_period", "billing_period must be {start, end}"))
+            else:
+                start = parse_iso_date(period.get("start"))
+                end = parse_iso_date(period.get("end"))
+                if start is None or end is None:
+                    p.append(
+                        Problem("error", "billing_period", "billing_period needs ISO start and end")
+                    )
+                elif end < start:
+                    p.append(Problem("error", "billing_period", "billing_period end precedes start"))
+        source = fm.get("source")
+        if not isinstance(source, dict):
+            p.append(Problem("error", "source", "invoice needs source map"))
+        else:
+            for source_field in ("provider", "invoice_id"):
+                if not str(source.get(source_field) or "").strip():
+                    p.append(
+                        Problem(
+                            "error",
+                            f"source.{source_field}",
+                            f"invoice source.{source_field} required",
+                        )
+                    )
+        total = fm.get("total")
+        p.extend(check_money(total, "total"))
+        currency = str(total.get("currency") or "") if isinstance(total, dict) else ""
+        line_items = fm.get("line_items")
+        line_sum = 0.0
+        arithmetic_valid = bool(currency)
+        if not isinstance(line_items, list) or not line_items:
+            p.append(Problem("error", "line_items", "invoice needs non-empty line_items"))
+            arithmetic_valid = False
+        else:
+            for index, item in enumerate(line_items):
+                prefix = f"line_items[{index}]"
+                if not isinstance(item, dict):
+                    p.append(Problem("error", "line_items", f"{prefix} must be a map"))
+                    arithmetic_valid = False
+                    continue
+                for item_field in ("description", "product"):
+                    if not str(item.get(item_field) or "").strip():
+                        p.append(
+                            Problem("error", f"{prefix}.{item_field}", f"{prefix} needs {item_field}")
+                        )
+                amount = item.get("amount")
+                money_problems = check_money(amount, f"{prefix}.amount", currency=currency or None)
+                p.extend(money_problems)
+                number = _num(amount.get("value")) if isinstance(amount, dict) else None
+                if money_problems or number is None:
+                    arithmetic_valid = False
+                else:
+                    line_sum += number
+        tax_value = 0.0
+        credit_value = 0.0
+        for field_name in ("tax", "credits"):
+            money = fm.get(field_name)
+            if money is None:
+                continue
+            money_problems = check_money(
+                money, field_name, currency=currency or None, nonnegative=True
+            )
+            p.extend(money_problems)
+            number = _num(money.get("value")) if isinstance(money, dict) else None
+            if money_problems or number is None:
+                arithmetic_valid = False
+            elif field_name == "tax":
+                tax_value = number
+            else:
+                credit_value = number
+        total_value = _num(total.get("value")) if isinstance(total, dict) else None
+        if arithmetic_valid and total_value is not None and abs(
+            line_sum + tax_value - credit_value - total_value
+        ) > AMOUNT_TOL:
+            p.append(
+                Problem(
+                    "error",
+                    "invoice_total",
+                    "invoice total must equal line items + tax - credits",
+                )
+            )
+
+    elif kind == "entitlement":
+        status = str(fm.get("status") or "")
+        if status not in ENTITLEMENT_STATUS:
+            p.append(
+                Problem(
+                    "error",
+                    "status",
+                    f"status={status!r} not in {sorted(ENTITLEMENT_STATUS)}",
+                )
+            )
+        for field_name in ("agreement", "vendor_account", "product", "beneficiary"):
+            if not str(fm.get(field_name) or "").strip():
+                p.append(Problem("error", field_name, f"entitlement needs {field_name}"))
+        features = fm.get("features")
+        if features is not None and (
+            not isinstance(features, list)
+            or not all(isinstance(feature, str) and feature.strip() for feature in features)
+        ):
+            p.append(Problem("error", "features", "entitlement features must be strings"))
+        start = parse_iso_date(fm.get("started_at")) if fm.get("started_at") is not None else None
+        end = parse_iso_date(fm.get("ended_at")) if fm.get("ended_at") is not None else None
+        if fm.get("started_at") is not None and start is None:
+            p.append(Problem("error", "started_at", "started_at must be ISO"))
+        if fm.get("ended_at") is not None and end is None:
+            p.append(Problem("error", "ended_at", "ended_at must be ISO"))
+        if start and end and end < start:
+            p.append(Problem("error", "ended_at", "ended_at precedes started_at"))
+
+    elif kind == "decision":
+        status = str(fm.get("status") or "")
+        if status not in DECISION_STATUS:
+            p.append(Problem("error", "status", f"status={status!r} not in {sorted(DECISION_STATUS)}"))
+        action = str(fm.get("action") or "")
+        if action not in DECISION_ACTIONS:
+            p.append(
+                Problem("error", "action", f"action={action!r} not in {sorted(DECISION_ACTIONS)}")
+            )
+        subjects = fm.get("subjects")
+        if not isinstance(subjects, list) or not subjects:
+            p.append(Problem("error", "subjects", "decision needs a non-empty subjects list"))
+        if not str(fm.get("reason") or "").strip():
+            p.append(Problem("error", "reason", "decision needs reason"))
+
+    elif kind == "outcome":
+        status = str(fm.get("status") or "")
+        if status not in OUTCOME_STATUS:
+            p.append(Problem("error", "status", f"status={status!r} not in {sorted(OUTCOME_STATUS)}"))
+        if not str(fm.get("decision") or "").strip():
+            p.append(Problem("error", "decision", "outcome needs decision"))
+        if not str(fm.get("observed_at") or "").strip():
+            p.append(Problem("error", "observed_at", "outcome needs observed_at"))
+        savings = fm.get("savings")
+        if savings is not None and (
+            not isinstance(savings, dict)
+            or _num(savings.get("value")) is None
+            or not savings.get("currency")
+        ):
+            p.append(Problem("error", "savings", "savings needs {value, currency}"))
+
+    elif kind == "todo":
+        status = str(fm.get("status") or "")
+        if status not in TODO_STATUS:
+            p.append(Problem("error", "status", f"status={status!r} not in {sorted(TODO_STATUS)}"))
+        priority = str(fm.get("priority") or "")
+        if priority not in TODO_PRIORITY:
+            p.append(
+                Problem("error", "priority", f"priority={priority!r} not in {sorted(TODO_PRIORITY)}")
+            )
+        if not str(fm.get("reason") or "").strip():
+            p.append(Problem("error", "reason", "todo needs reason"))
+        if not str(fm.get("next_action") or "").strip():
+            p.append(Problem("error", "next_action", "todo needs next_action"))
+        assigned_to = str(fm.get("assigned_to") or "")
+        if assigned_to and tier_of(assigned_to) not in TIERS:
+            p.append(
+                Problem(
+                    "error",
+                    "assigned_to",
+                    "todo assigned_to must start with human:, job: or agent:",
+                )
+            )
+
+    elif kind == "interview":
+        status = str(fm.get("status") or "")
+        if status not in INTERVIEW_STATUS:
+            p.append(
+                Problem("error", "status", f"status={status!r} not in {sorted(INTERVIEW_STATUS)}")
+            )
+        for field_name in ("purpose", "scope"):
+            if not str(fm.get(field_name) or "").strip():
+                p.append(Problem("error", field_name, f"interview needs {field_name}"))
+        for field_name in ("respondent", "interviewer"):
+            actor = str(fm.get(field_name) or "")
+            if not actor or tier_of(actor) not in TIERS:
+                p.append(
+                    Problem(
+                        "error",
+                        field_name,
+                        f"interview {field_name} must start with human:, job: or agent:",
+                    )
+                )
+        consent = str(fm.get("consent_status") or "")
+        if consent not in CONSENT_STATUS:
+            p.append(
+                Problem(
+                    "error",
+                    "consent_status",
+                    f"consent_status={consent!r} not in {sorted(CONSENT_STATUS)}",
+                )
+            )
+        reuse = str(fm.get("reuse_policy") or "")
+        if reuse not in REUSE_POLICY:
+            p.append(
+                Problem(
+                    "error", "reuse_policy", f"reuse_policy={reuse!r} not in {sorted(REUSE_POLICY)}"
+                )
+            )
+
+    elif kind == "interview_turn":
+        turn_kind = str(fm.get("turn_kind") or "")
+        if turn_kind not in INTERVIEW_TURN_KINDS:
+            p.append(
+                Problem(
+                    "error",
+                    "turn_kind",
+                    f"turn_kind={turn_kind!r} not in {sorted(INTERVIEW_TURN_KINDS)}",
+                )
+            )
+        sequence = fm.get("sequence")
+        if isinstance(sequence, bool) or not isinstance(sequence, int) or sequence < 1:
+            p.append(Problem("error", "sequence", "interview_turn sequence must be a positive integer"))
+        if not str(fm.get("interview") or "").strip():
+            p.append(Problem("error", "interview", "interview_turn needs interview"))
+        actor = str(fm.get("actor") or "")
+        if not actor or tier_of(actor) not in TIERS:
+            p.append(
+                Problem("error", "actor", "interview_turn actor must start with human:, job: or agent:")
+            )
+        for field_name in ("content", "recorded_at"):
+            if not str(fm.get(field_name) or "").strip():
+                p.append(Problem("error", field_name, f"interview_turn needs {field_name}"))
+        sensitivity = str(fm.get("sensitivity") or "")
+        if sensitivity not in SENSITIVITY:
+            p.append(
+                Problem(
+                    "error",
+                    "sensitivity",
+                    f"sensitivity={sensitivity!r} not in {sorted(SENSITIVITY)}",
+                )
+            )
+        if turn_kind == "answer":
+            if not str(fm.get("responds_to") or "").strip():
+                p.append(Problem("error", "responds_to", "answer turn needs responds_to"))
+            valid_from = fm.get("valid_from")
+            if not valid_from or parse_iso_date(valid_from) is None:
+                p.append(Problem("error", "valid_from", "answer turn needs ISO valid_from"))
+        stale_after = fm.get("stale_after")
+        if stale_after is not None and parse_iso_date(stale_after) is None:
+            p.append(Problem("error", "stale_after", "stale_after must be an ISO date"))
+        for field_name in ("targets", "claims"):
+            value = fm.get(field_name)
+            if value is not None and (
+                not isinstance(value, list) or not all(isinstance(item, str) for item in value)
+            ):
+                p.append(
+                    Problem("error", field_name, f"interview_turn {field_name} must be a list of strings")
+                )
+
+    elif kind == "external_record":
+        source_system = str(fm.get("source_system") or "")
+        if not EXTERNAL_SYSTEM_RE.fullmatch(source_system):
+            p.append(
+                Problem(
+                    "error",
+                    "source_system",
+                    "external_record source_system must be a lowercase slug",
+                )
+            )
+        for field_name in ("external_id", "record_type", "source_status"):
+            if not str(fm.get(field_name) or "").strip():
+                p.append(Problem("error", field_name, f"external_record needs {field_name}"))
+        if parse_iso_date(fm.get("captured_at")) is None:
+            p.append(Problem("error", "captured_at", "external_record needs ISO captured_at"))
+        source_updated_at = fm.get("source_updated_at")
+        if source_updated_at is not None and parse_iso_date(source_updated_at) is None:
+            p.append(Problem("error", "source_updated_at", "source_updated_at must be ISO"))
+        source_url = str(fm.get("source_url") or "")
+        if source_url and not re.fullmatch(r"https://\S+", source_url):
+            p.append(Problem("error", "source_url", "source_url must use https"))
+        declared_hash = str(fm.get("snapshot_sha256") or "")
+        if not SHA256_RE.fullmatch(declared_hash):
+            p.append(
+                Problem("error", "snapshot_sha256", "snapshot_sha256 must be 64 lowercase hex")
+            )
+        if text is not None:
+            body = markdown_body(text)
+            if not body.strip():
+                p.append(Problem("error", "snapshot", "external_record needs a Markdown snapshot"))
+            elif SHA256_RE.fullmatch(declared_hash):
+                actual_hash = sha256(body.encode("utf-8")).hexdigest()
+                if actual_hash != declared_hash:
+                    p.append(
+                        Problem(
+                            "error",
+                            "snapshot_sha256",
+                            f"snapshot hash mismatch: declared {declared_hash}, actual {actual_hash}",
+                        )
+                    )
+
     _ = strict  # reserved for future concept-level strictness
     return p
 
@@ -774,8 +1344,24 @@ def validate_pack(root: Path, *, strict: bool = False) -> list[Report]:
         "categories": "category",
         "rules": "categorization_rule",
         "recurring": "recurring",
+        "legal_entities": "legal_entity",
+        "vendors": "vendor",
+        "vendor_accounts": "vendor_account",
+        "products": "product",
+        "agreements": "agreement",
+        "invoices": "invoice",
+        "entitlements": "entitlement",
+        "decisions": "decision",
+        "outcomes": "outcome",
+        "todos": "todo",
+        "interviews": "interview",
+        "interview_turns": "interview_turn",
+        "external_records": "external_record",
     }
     ids: dict[str, Path] = {}
+    id_kinds: dict[str, str] = {}
+    id_frontmatter: dict[str, dict[str, Any]] = {}
+    concepts: list[tuple[Path, dict[str, Any]]] = []
     counts: dict[str, int] = defaultdict(int)
 
     for dirname, expected_kind in kind_dirs.items():
@@ -785,7 +1371,8 @@ def validate_pack(root: Path, *, strict: bool = False) -> list[Report]:
         for f in sorted(d.glob("*.md")):
             text = f.read_text(encoding="utf-8", errors="replace")
             fm = parse_frontmatter(text)
-            probs = validate_concept(fm, strict=strict)
+            concepts.append((f, fm))
+            probs = validate_concept(fm, strict=strict, text=text)
             probs.extend(check_secrets(text))
             kind = str(fm.get("kind") or "")
             if kind and kind != expected_kind:
@@ -808,8 +1395,347 @@ def validate_pack(root: Path, *, strict: bool = False) -> list[Report]:
                     )
                 else:
                     ids[oid] = f
+                    id_kinds[oid] = kind
+                    id_frontmatter[oid] = fm
                 counts[kind] += 1
             reports.append(Report(f, probs))
+
+    reference_fields: dict[str, list[tuple[str, str | None, bool]]] = {
+        "account": [("owner", "legal_entity", False)],
+        "transaction": [
+            ("for_entity", "legal_entity", False),
+            ("vendor", "vendor", False),
+            ("vendor_account", "vendor_account", False),
+            ("product", "product", False),
+            ("agreement", "agreement", False),
+            ("invoice", "invoice", False),
+        ],
+        "recurring": [
+            ("payer", "legal_entity", False),
+            ("vendor", "vendor", False),
+            ("vendor_account", "vendor_account", False),
+            ("product", "product", False),
+            ("agreement", "agreement", False),
+        ],
+        "vendor": [
+            ("legal_entity", "legal_entity", False),
+            ("supersedes", "vendor", False),
+        ],
+        "vendor_account": [
+            ("vendor", "vendor", False),
+            ("owner", "legal_entity", False),
+            ("supersedes", "vendor_account", False),
+        ],
+        "product": [
+            ("vendor", "vendor", False),
+            ("supersedes", "product", False),
+        ],
+        "agreement": [
+            ("payer", "legal_entity", False),
+            ("vendor", "vendor", False),
+            ("vendor_account", "vendor_account", False),
+            ("products", "product", True),
+            ("supersedes", "agreement", False),
+        ],
+        "invoice": [
+            ("vendor", "vendor", False),
+            ("vendor_account", "vendor_account", False),
+            ("payer", "legal_entity", False),
+            ("agreement", "agreement", False),
+            ("supersedes", "invoice", False),
+        ],
+        "entitlement": [
+            ("agreement", "agreement", False),
+            ("vendor_account", "vendor_account", False),
+            ("product", "product", False),
+            ("beneficiary", "legal_entity", False),
+            ("supersedes", "entitlement", False),
+        ],
+        "decision": [("subjects", None, True)],
+        "outcome": [("decision", "decision", False)],
+        "todo": [
+            ("subjects", None, True),
+            ("blocked_by", "todo", True),
+            ("evidence", "external_record", True),
+        ],
+        "interview": [
+            ("related_todo", "todo", False),
+            ("subjects", None, True),
+        ],
+        "interview_turn": [
+            ("interview", "interview", False),
+            ("responds_to", "interview_turn", False),
+        ],
+        "external_record": [("subjects", None, True), ("supersedes", "external_record", False)],
+    }
+    for path, fm in concepts:
+        probs: list[Problem] = []
+        for field_name, expected_kind, many in reference_fields.get(str(fm.get("kind") or ""), []):
+            raw = fm.get(field_name)
+            refs = as_list(raw) if many else ([] if raw is None else [raw])
+            for ref in refs:
+                ref_id = str(ref or "")
+                if not ref_id:
+                    continue
+                if ref_id not in ids:
+                    probs.append(
+                        Problem(
+                            "error" if strict else "warn",
+                            f"{field_name}_ref",
+                            f"{field_name} {ref_id!r} not found in pack",
+                        )
+                    )
+                elif expected_kind and id_kinds.get(ref_id) != expected_kind:
+                    probs.append(
+                        Problem(
+                            "error",
+                            f"{field_name}_kind",
+                            f"{field_name} {ref_id!r} is {id_kinds.get(ref_id)!r}, "
+                            f"expected {expected_kind!r}",
+                        )
+                    )
+        if probs:
+            for report in reports:
+                if report.path.resolve() == path.resolve():
+                    report.problems.extend(probs)
+                    break
+
+    # Causal links must agree across vendor, account, product, agreement, invoice, and payment.
+    for path, fm in concepts:
+        probs: list[Problem] = []
+        kind = str(fm.get("kind") or "")
+
+        if kind == "transaction":
+            attribution = fm.get("attribution")
+            if isinstance(attribution, dict):
+                for evidence_id in as_list(attribution.get("evidence")):
+                    if isinstance(evidence_id, str) and evidence_id and evidence_id not in ids:
+                        probs.append(
+                            Problem(
+                                "error" if strict else "warn",
+                                "attribution.evidence_ref",
+                                f"attribution evidence {evidence_id!r} not found in pack",
+                            )
+                        )
+                invoice_id = str(fm.get("invoice") or "")
+                if (
+                    invoice_id
+                    and attribution.get("method") == "invoice_match"
+                    and invoice_id not in as_list(attribution.get("evidence"))
+                ):
+                    probs.append(
+                        Problem(
+                            "error",
+                            "attribution.invoice_evidence",
+                            "invoice_match attribution must cite the linked invoice",
+                        )
+                    )
+            invoice = id_frontmatter.get(str(fm.get("invoice") or ""))
+            if invoice:
+                for field_name in ("vendor", "vendor_account", "agreement"):
+                    value = str(fm.get(field_name) or "")
+                    invoice_value = str(invoice.get(field_name) or "")
+                    if value and invoice_value and value != invoice_value:
+                        probs.append(
+                            Problem(
+                                "error",
+                                f"{field_name}_invoice_mismatch",
+                                f"transaction {field_name} conflicts with linked invoice",
+                            )
+                        )
+                product = str(fm.get("product") or "")
+                invoice_products = {
+                    str(item.get("product") or "")
+                    for item in as_list(invoice.get("line_items"))
+                    if isinstance(item, dict)
+                }
+                if product and product not in invoice_products:
+                    probs.append(
+                        Problem(
+                            "error",
+                            "product_invoice_mismatch",
+                            "transaction product is not billed by linked invoice",
+                        )
+                    )
+
+        elif kind == "agreement":
+            vendor = str(fm.get("vendor") or "")
+            vendor_account = id_frontmatter.get(str(fm.get("vendor_account") or ""))
+            if vendor_account and str(vendor_account.get("vendor") or "") != vendor:
+                probs.append(
+                    Problem(
+                        "error",
+                        "vendor_account_vendor_mismatch",
+                        "agreement vendor_account belongs to a different vendor",
+                    )
+                )
+            for product_id in as_list(fm.get("products")):
+                product = id_frontmatter.get(str(product_id or ""))
+                if product and str(product.get("vendor") or "") != vendor:
+                    probs.append(
+                        Problem(
+                            "error",
+                            "product_vendor_mismatch",
+                            f"agreement product {product_id!r} belongs to a different vendor",
+                        )
+                    )
+
+        elif kind == "invoice":
+            vendor = str(fm.get("vendor") or "")
+            vendor_account_id = str(fm.get("vendor_account") or "")
+            vendor_account = id_frontmatter.get(vendor_account_id)
+            if vendor_account and str(vendor_account.get("vendor") or "") != vendor:
+                probs.append(
+                    Problem(
+                        "error",
+                        "vendor_account_vendor_mismatch",
+                        "invoice vendor_account belongs to a different vendor",
+                    )
+                )
+            agreement = id_frontmatter.get(str(fm.get("agreement") or ""))
+            if agreement:
+                for field_name in ("vendor", "payer", "vendor_account"):
+                    invoice_value = str(fm.get(field_name) or "")
+                    agreement_value = str(agreement.get(field_name) or "")
+                    if agreement_value and invoice_value != agreement_value:
+                        probs.append(
+                            Problem(
+                                "error",
+                                f"agreement_{field_name}_mismatch",
+                                f"invoice {field_name} conflicts with linked agreement",
+                            )
+                        )
+            for index, item in enumerate(as_list(fm.get("line_items"))):
+                if not isinstance(item, dict):
+                    continue
+                product_id = str(item.get("product") or "")
+                product = id_frontmatter.get(product_id)
+                if product_id and product is None:
+                    probs.append(
+                        Problem(
+                            "error" if strict else "warn",
+                            "line_item_product_ref",
+                            f"line_items[{index}] product {product_id!r} not found in pack",
+                        )
+                    )
+                elif product_id and id_kinds.get(product_id) != "product":
+                    probs.append(
+                        Problem(
+                            "error",
+                            "line_item_product_kind",
+                            f"line_items[{index}] product is {id_kinds.get(product_id)!r}, expected 'product'",
+                        )
+                    )
+                elif product and str(product.get("vendor") or "") != vendor:
+                    probs.append(
+                        Problem(
+                            "error",
+                            "line_item_product_vendor_mismatch",
+                            f"line_items[{index}] product belongs to a different vendor",
+                        )
+                    )
+
+        elif kind == "entitlement":
+            agreement = id_frontmatter.get(str(fm.get("agreement") or ""))
+            if agreement:
+                vendor_account = str(fm.get("vendor_account") or "")
+                agreement_account = str(agreement.get("vendor_account") or "")
+                if agreement_account and vendor_account != agreement_account:
+                    probs.append(
+                        Problem(
+                            "error",
+                            "vendor_account_agreement_mismatch",
+                            "entitlement vendor_account conflicts with linked agreement",
+                        )
+                    )
+                products = as_list(agreement.get("products"))
+                if products and str(fm.get("product") or "") not in products:
+                    probs.append(
+                        Problem(
+                            "error",
+                            "product_agreement_mismatch",
+                            "entitlement product is not covered by linked agreement",
+                        )
+                    )
+
+        if probs:
+            for report in reports:
+                if report.path.resolve() == path.resolve():
+                    report.problems.extend(probs)
+                    break
+
+    invoice_sources: dict[tuple[str, str], list[tuple[Path, dict[str, Any]]]] = defaultdict(list)
+    for path, fm in concepts:
+        if str(fm.get("kind") or "") != "invoice" or not isinstance(fm.get("source"), dict):
+            continue
+        source = fm["source"]
+        key = (str(source.get("provider") or ""), str(source.get("invoice_id") or ""))
+        if all(key):
+            invoice_sources[key].append((path, fm))
+        prior = id_frontmatter.get(str(fm.get("supersedes") or ""))
+        if prior and isinstance(prior.get("source"), dict):
+            prior_key = (
+                str(prior["source"].get("provider") or ""),
+                str(prior["source"].get("invoice_id") or ""),
+            )
+            if key != prior_key:
+                for report in reports:
+                    if report.path.resolve() == path.resolve():
+                        report.problems.append(
+                            Problem(
+                                "error",
+                                "invoice_source_changed",
+                                "superseding invoice must retain source provider and invoice_id",
+                            )
+                        )
+                        break
+
+    for key, members in invoice_sources.items():
+        roots = [(path, fm) for path, fm in members if not fm.get("supersedes")]
+        if len(roots) <= 1:
+            continue
+        for path, _ in roots:
+            for report in reports:
+                if report.path.resolve() == path.resolve():
+                    report.problems.append(
+                        Problem(
+                            "error",
+                            "invoice_source_duplicate",
+                            f"source invoice {key!r} has multiple unsuperseded records",
+                        )
+                    )
+                    break
+
+    turn_sequences: dict[tuple[str, int], Path] = {}
+    for path, fm in concepts:
+        if str(fm.get("kind") or "") != "interview_turn":
+            continue
+        probs: list[Problem] = []
+        interview_id = str(fm.get("interview") or "")
+        sequence = fm.get("sequence")
+        if interview_id and isinstance(sequence, int) and not isinstance(sequence, bool):
+            key = (interview_id, sequence)
+            if key in turn_sequences:
+                probs.append(
+                    Problem(
+                        "error",
+                        "sequence_duplicate",
+                        f"interview sequence {sequence} already used by {turn_sequences[key]}",
+                    )
+                )
+            else:
+                turn_sequences[key] = path
+        if str(fm.get("turn_kind") or "") == "answer":
+            question = id_frontmatter.get(str(fm.get("responds_to") or ""))
+            if question and str(question.get("turn_kind") or "") != "question":
+                probs.append(
+                    Problem("error", "responds_to_kind", "answer responds_to must reference a question")
+                )
+        if probs:
+            for report in reports:
+                if report.path.resolve() == path.resolve():
+                    report.problems.extend(probs)
+                    break
 
     # referential checks for transactions
     for f in sorted((root / "transactions").glob("*.md")) if (root / "transactions").is_dir() else []:
@@ -946,7 +1872,7 @@ def validate_path(path: Path, *, strict: bool = False) -> list[Report]:
             if str(fm.get("type") or "") == FACE_TYPE:
                 probs = validate_face(fm, strict=strict)
             else:
-                probs = validate_concept(fm, strict=strict)
+                probs = validate_concept(fm, strict=strict, text=text)
             probs.extend(check_secrets(text))
             reports.append(Report(f, probs))
         return reports
@@ -956,7 +1882,7 @@ def validate_path(path: Path, *, strict: bool = False) -> list[Report]:
         if path.name == "index.md" or str(fm.get("type") or "") == FACE_TYPE:
             probs = validate_face(fm, strict=strict)
         else:
-            probs = validate_concept(fm, strict=strict)
+            probs = validate_concept(fm, strict=strict, text=text)
         probs.extend(check_secrets(text))
         return [Report(path, probs)]
     return [Report(path, [Problem("error", "path", "not found")])]
@@ -1026,6 +1952,7 @@ def selftest() -> int:
     assert "plane" in errs(face(plane="work"), face_role=True)
     assert "type" in errs(face(type="warehouse"), face_role=True)
     assert not errs(face(), face_role=True)
+    assert "opff_version" not in errs(face(opff_version="0.1.1"), face_role=True)
 
     assert "source.transaction_id" in errs(
         txn(source={"provider": "plaid"}),
@@ -1048,6 +1975,23 @@ def selftest() -> int:
         )
     )
     assert "postings_balance" not in errs(txn())
+    assert "opff_version" not in errs(txn(opff_version="0.1.1"))
+
+    legal_entity = {
+        "okf_version": OKF_VERSION,
+        "opff_version": OPFF_VERSION,
+        "profile": "opff",
+        "type": "finance-concept",
+        "kind": "legal_entity",
+        "opff_id": "opff:demo:legal-entity:test",
+        "title": "Test LLC",
+        "legal_name": "Test LLC",
+        "legal_form": "llc",
+        "status": "active",
+    }
+    assert not errs(legal_entity), errs(legal_entity)
+    assert "legal_form" in errs({**legal_entity, "legal_form": "vendor"})
+    assert "kind_version" in errs({**legal_entity, "opff_version": "0.1.1"})
 
     # frontmatter parse with nested postings
     doc = parse_frontmatter(
@@ -1084,6 +2028,15 @@ body
     assert doc["source"]["transaction_id"] == "tx_parse", doc
     assert isinstance(doc.get("postings"), list) and len(doc["postings"]) == 2, doc
     assert not errs(doc), errs(doc)
+
+    refs = parse_frontmatter(
+        """---
+subjects:
+  - opff:demo:agreement:storage-unit
+---
+"""
+    )
+    assert refs["subjects"] == ["opff:demo:agreement:storage-unit"], refs
 
     # example pack if present
     example = Path(__file__).resolve().parents[1] / "examples" / "minimal"

@@ -1,6 +1,6 @@
 ---
 okf_version: "0.2"
-opff_version: "0.1.1"
+opff_version: "0.2.0"
 profile: opff
 type: finance-concept
 kind: category
