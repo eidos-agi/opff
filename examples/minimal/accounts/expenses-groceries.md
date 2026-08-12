@@ -1,6 +1,6 @@
 ---
 okf_version: "0.2"
-opff_version: "0.1.1"
+opff_version: "0.2.0"
 profile: opff
 type: finance-concept
 kind: account
@@ -8,6 +8,7 @@ opff_id: opff:demo:account:expenses-groceries
 title: "Expenses · Groceries"
 account_class: expense
 currency: USD
+owner: opff:demo:legal-entity:family-services
 institution: "internal"
 verified:
   by: human:daniel

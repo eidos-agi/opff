@@ -1,6 +1,20 @@
 # Proposal: executable, self-describing OPFF packs
 
-**Status:** proposed — not part of OPFF v0.1.1 and not enforced by the validator.
+**Status:** revised after critical review — not part of the OPFF protocol.
+
+## Resolution
+
+The code-carrying model below is rejected as the default. A pack may declare
+logical command ids in `OPFF_AGENT.md`, but executable code, fixed argv, and
+runtime authority live in a separate host engine and host-owned registry.
+
+The experimental `opff-engine` v0.1 implements only strict protocol-first
+validation and read-only host commands. It does not execute pack-borne code,
+accept pack-supplied arguments, or write canonical documents. Mutating commands
+remain blocked until path ACLs and concurrency are defined.
+
+The remainder of this document preserves the original proposal and its design
+questions for review history.
 
 ## The idea
 

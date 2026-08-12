@@ -1,6 +1,6 @@
 ---
 okf_version: "0.2"
-opff_version: "0.1.1"
+opff_version: "0.2.0"
 profile: opff
 type: finance-concept
 kind: transaction
@@ -11,6 +11,8 @@ amount:
   value: -86.42
   currency: USD
 account: opff:demo:account:checking
+for_entity: opff:demo:legal-entity:family-services
+vendor: opff:demo:vendor:heb
 merchant: H-E-B
 status: cleared
 category: opff:demo:category:food-groceries
